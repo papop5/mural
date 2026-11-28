@@ -199,11 +199,16 @@ struct OnboardingView: View {
 }
 
 enum AIProcessingConsent {
-    static let version = 1
-    static let summary = "With your permission, Mural sends audio and selected text to OpenAI for conversations and meanings. Mural minutes pass through our server; your own key connects directly. Provider retention rules apply. You can withdraw permission in Settings → AI processing."
+    static var version: Int { HostedClient.usesGeminiPreview ? 2 : 1 }
+    static var summary: String {
+        if HostedClient.usesGeminiPreview {
+            return "With your permission, Mural sends audio to Google Gemini and sends selected conversation text through Mural’s test server to Gemini for replies, meanings and feedback. Google’s free-tier processing terms apply. You can withdraw permission in Settings → AI processing."
+        }
+        return "With your permission, Mural sends audio and selected text to OpenAI for conversations and meanings. Mural minutes pass through our server; your own key connects directly. Provider retention rules apply. You can withdraw permission in Settings → AI processing."
+    }
     enum ConsentError: LocalizedError {
         case required
-        var errorDescription: String? { "Before using AI features, open Talk and tap the microphone to review how OpenAI processes your audio and text." }
+        var errorDescription: String? { "Before using AI features, open Talk and tap the microphone to review how your audio and text are processed." }
     }
 }
 
@@ -266,7 +271,7 @@ struct AIProcessingSettingsView: View {
                     .accessibilityIdentifier("ai-processing-confirm-withdraw")
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("Any active conversation will end. Your saved learning history stays on this iPhone. This does not undo processing already completed by OpenAI.")
+                Text("Any active conversation will end. Your saved learning history stays on this iPhone. Processing that already took place is governed by the provider’s retention terms.")
             }
     }
 }

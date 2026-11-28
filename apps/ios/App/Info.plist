@@ -19,6 +19,7 @@
 <key>ITSAppUsesNonExemptEncryption</key><false/>
 <key>MuralManagedAccountsEnabled</key><string>$(MURAL_MANAGED_ACCOUNTS_ENABLED)</string>
 <key>MuralManagedAPIURL</key><string>$(MURAL_MANAGED_API_URL)</string>
+<key>MuralGeminiPreview</key><string>$(MURAL_GEMINI_PREVIEW)</string>
 <key>MuralGoogleSignInEnabled</key><string>$(MURAL_GOOGLE_SIGN_IN_ENABLED)</string>
 <key>MuralGoogleClientID</key><string>$(MURAL_GOOGLE_CLIENT_ID)</string>
 <key>MuralAppleSignInEnabled</key><string>$(MURAL_APPLE_SIGN_IN_ENABLED)</string>

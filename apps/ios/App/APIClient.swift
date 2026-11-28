@@ -82,6 +82,13 @@ struct APIResult { var text: String; var sources: [SourceLink]; var usage: APIUs
     }
     private func performResponse(instructions: String, input: String, schema: [String: Any]?, search: Bool,
                                  purpose: String, onText: (@MainActor (String) -> Void)?) async throws -> APIResult {
+        if HostedClient.usesGeminiPreview {
+            guard let client = HostedClient.shared else { throw HostedError.unavailable }
+            let result = try await GeminiTextClient { try await client.gemini("text", body: $0) }
+                .generate(instructions: instructions, input: input, schema: schema, search: search)
+            onText?(result.text)
+            return APIResult(text: result.text, sources: [], usage: APIUsage(input: result.usage.inputTokens, output: result.usage.outputTokens))
+        }
         if conversationProvider == .hosted {
             guard let hostedLease, let client = HostedClient.shared else { throw HostedError.unavailable }
             let result = try await client.helper(hostedLease, purpose: purpose, instructions: instructions, input: input,

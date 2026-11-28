@@ -51,9 +51,11 @@ struct RootView: View {
                         coordinator.requestAccountFocus = true; coordinator.showSettings = true
                     }
                 }
-                Button("Use my API key") {
-                    coordinator.error = nil; coordinator.store.error = nil; coordinator.hostedAccessFailure = nil
-                    coordinator.requestAdvancedFocus = true; coordinator.showSettings = true
+                if !HostedClient.usesGeminiPreview {
+                    Button("Use my API key") {
+                        coordinator.error = nil; coordinator.store.error = nil; coordinator.hostedAccessFailure = nil
+                        coordinator.requestAdvancedFocus = true; coordinator.showSettings = true
+                    }
                 }
             }
             Button("OK", role: .cancel) { coordinator.error = nil; coordinator.store.error = nil; coordinator.hostedAccessFailure = nil }

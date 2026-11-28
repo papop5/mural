@@ -24,6 +24,8 @@ enum HostedError: LocalizedError {
         case .personalKeyRequired: "Current topics need your API key. Add one in Settings and switch to Your key."
         case .server(let code, _):
             switch code {
+            case "gemini_preview_limit": "This Gemini preview has reached its daily limit. Try again later."
+            case "gemini_preview_unavailable", "gemini_preview_provider_unavailable": "Gemini is unavailable for this test account right now."
             case "insufficient_minutes", "insufficient_credit": HostedError.noMinutes.errorDescription
             case "sign_in_required", "sign_in_to_continue": HostedError.signInRequired.errorDescription
             case "live_session_unresolved", "provider_session_unconfirmed", "live_request_already_created": HostedError.unconfirmed.errorDescription
@@ -33,6 +35,8 @@ enum HostedError: LocalizedError {
     }
     var meaningGuidance: MeaningRequestFailure {
         switch self {
+        case .server("gemini_preview_limit", _):
+            return MeaningRequestFailure("The Gemini test account has reached its daily limit.", canRetry: false)
         case .server("helper_session_limit", let retryable):
             return retryable
                 ? MeaningRequestFailure("Meaning is busy. Wait a moment, then try again.")
@@ -212,6 +216,20 @@ struct HostedLease {
     }
     func guest(installationToken: String) async throws -> [String: Any] {
         try await request("/v1/guest/minutes", method: "POST", body: ["installationToken": installationToken])
+    }
+    nonisolated static var usesGeminiPreview: Bool {
+        Bundle.main.object(forInfoDictionaryKey: "MuralGeminiPreview") as? String == "YES"
+    }
+    func gemini(_ path: String, body: [String: Any]) async throws -> [String: Any] {
+        guard Self.usesGeminiPreview, origin.host == "sandbox-api.mural.chat", origin.port == nil,
+              let config = ManagedAccountConfiguration.load() else {
+            throw HostedError.server("gemini_preview_unavailable", retryable: false)
+        }
+        guard let member = try ManagedAccountKeychain(scope: config.storageScope).load() else {
+            throw HostedError.signInRequired
+        }
+        let owner = HostedOwner(accountID: member.accountID, accessToken: member.accessToken, expiresAt: member.expiresAt)
+        return try await request("/v1/gemini/" + path, method: "POST", body: body, owner: owner)
     }
     func linkGuest(_ guest: HostedOwner?, guestID: UUID, member: HostedOwner) async throws -> [String: Any] {
         var body: [String: Any] = ["guestAccountID": guestID.uuidString.lowercased(), "deferPending": true]
