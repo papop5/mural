@@ -65,7 +65,8 @@ jobs:
           test ! -f "$APP/embedded.mobileprovision"
           test "$(/usr/libexec/PlistBuddy -c 'Print MuralGeminiPreview' "$APP/Info.plist")" = YES
           test "$(/usr/libexec/PlistBuddy -c 'Print MuralManagedAPIURL' "$APP/Info.plist")" = https://sandbox-api.mural.chat
-          xcrun lipo -verify_arch arm64 "$APP/Mural"
+          test "$(/usr/libexec/PlistBuddy -c 'Print MuralApplePurchasesEnabled' "$APP/Info.plist")" = NO
+          xcrun lipo "$APP/Mural" -verify_arch arm64
           SOURCE_SHA="$(git rev-parse HEAD)"
           mkdir -p artifacts "$RUNNER_TEMP/MuralIPA/Payload"
           ditto "$APP" "$RUNNER_TEMP/MuralIPA/Payload/Mural.app"
