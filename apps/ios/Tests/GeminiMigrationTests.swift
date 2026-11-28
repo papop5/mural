@@ -7,6 +7,7 @@ final class GeminiMigrationTests: XCTestCase {
         let root = try XCTUnwrap(JSONSerialization.jsonObject(with: raw) as? [String: Any])
         let setup = try XCTUnwrap(root["setup"] as? [String: Any])
         XCTAssertEqual(setup["model"] as? String, "models/gemini-3.8-live")
+        XCTAssertEqual((setup["generationConfig"] as? [String: Any])?["responseModalities"] as? [String], ["AUDIO"])
         XCTAssertNotNil(setup["inputAudioTranscription"])
         XCTAssertNotNil(setup["outputAudioTranscription"])
         XCTAssertThrowsError(try GeminiLiveProtocol.setup(model: "models/", instructions: ""))
@@ -68,10 +69,27 @@ final class GeminiMigrationTests: XCTestCase {
     }
 
     @MainActor func testSearchFailsBeforeCredentialOrNetwork() async throws {
-        let client = try GeminiTextClient(tokenProvider: { throw CancellationError() })
+        let client = GeminiTextClient(proxy: { _ in throw CancellationError() })
         do {
             _ = try await client.generate(instructions: "", input: "", search: true)
             XCTFail("Search unexpectedly enabled")
         } catch GeminiTextClient.Failure.searchUnsupported {}
+    }
+
+    @MainActor func testFlashLiteProxyCarriesSchemaAndParsesAnswer() async throws {
+        let client = GeminiTextClient { body in
+            XCTAssertEqual(body["instructions"] as? String, "Translate")
+            XCTAssertEqual(body["input"] as? String, "hola")
+            XCTAssertEqual((body["schema"] as? [String: String])?["type"], "string")
+            return [
+                "candidates": [["finishReason": "STOP", "content": ["parts": [
+                    ["thought": true, "text": "private"], ["text": "hello"]
+                ]]]],
+                "usageMetadata": ["promptTokenCount": 12, "candidatesTokenCount": 3]
+            ]
+        }
+        let result = try await client.generate(instructions: "Translate", input: "hola", schema: ["type": "string"])
+        XCTAssertEqual(result.text, "hello")
+        XCTAssertEqual(result.usage, .init(inputTokens: 12, outputTokens: 3))
     }
 }

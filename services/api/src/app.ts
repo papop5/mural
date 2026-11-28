@@ -27,6 +27,7 @@ import { HOSTED_HELPER_BODY_LIMIT, type HostedHelpers } from './hosted-helpers.j
 import { Diagnostics, errorReference } from './diagnostics.js';
 import { startupDiagnostic, type StartupDiagnostic } from './startup-diagnostics.js';
 import { WEB_PURCHASE_PATH, type WebPurchases } from './web-purchases.js';
+import type { GeminiPreview } from './gemini-preview.js';
 
 declare module 'fastify' {
   interface FastifyContextConfig { rateLimit?: { max: number; timeWindow: number } }
@@ -34,6 +35,7 @@ declare module 'fastify' {
 
 export interface Services { diagnostics?: Diagnostics; db: Database; auth: AuthConfig; payments?: SandboxPayments; attestor?: TrialAttestor; minuteAttestor?: MinuteAttestor; guestMinuteAttestor?: GuestMinuteAttestor; appleRevoker?: AppleRevoker; hosted?: HostedVoice; accessRequests?: AccessRequests; aiReports?: AIReports;
   webPurchases?: WebPurchases;
+  geminiPreview?: GeminiPreview;
   onStartupDiagnostic?: (diagnostic: StartupDiagnostic) => void | Promise<void>;
   hostedHelpers?: HostedHelpers;
   minuteCommerce?: { purchases: MinutePurchases; aiPurchases?: AIValuePurchases; fulfillment?: PurchaseFulfillmentRouter;
@@ -551,6 +553,26 @@ export function createApp(services: Services) {
     return { received: true };
   });
   app.post('/v1/trial/eligibility', async request => trialEligibility(db, request.body, services.attestor ?? new UnconfiguredAttestor()));
+  for (const [path, kind, bodyLimit] of [
+    ['/v1/gemini/live-token', 'live', 32_000],
+    ['/v1/gemini/text', 'text', 64_000],
+  ] as const) {
+    app.post(path, { bodyLimit }, async (request, reply) => {
+      const preview = services.geminiPreview;
+      if (!preview) throw new ServiceError('gemini_preview_unavailable', 503);
+      const controller = new AbortController();
+      const abort = () => controller.abort();
+      reply.raw.once('close', abort);
+      reply.header('Cache-Control', 'no-store');
+      try {
+        const account = await authenticate(db, request.headers.authorization);
+        if (reply.raw.destroyed) controller.abort();
+        return await preview[kind](account, request.body, controller.signal);
+      } finally {
+        reply.raw.off('close', abort);
+      }
+    });
+  }
   app.get('/v1/live/capabilities', async request => {
     if (!services.hosted?.minuteFunded || !services.hosted.available || !services.hostedHelpers || !request.headers.authorization) return { hostedMinutes: false };
     const account = await authenticate(db, request.headers.authorization, true);

@@ -38,6 +38,7 @@ struct HostedConnectRequest {
     private var hostedLease: HostedLease?
     private var hostedClient: HostedClient?
     private var hostedCloseRequested = false
+    private var gemini: GeminiConversationAudio?
 
     func connect(api: APIClient, instructions: String, history: [[String: Any]], hosted: HostedConnectRequest? = nil) async throws {
         disconnect()
@@ -48,6 +49,19 @@ struct HostedConnectRequest {
         guard granted else { throw TransportError.microphone }
         try Task.checkCancellation()
         guard attempt == token else { throw CancellationError() }
+        if HostedClient.usesGeminiPreview {
+            let voice = GeminiConversationAudio()
+            gemini = voice
+            voice.onEvent = { [weak self, weak voice] event in
+                guard let self, let voice, self.gemini === voice else { return }
+                if event["type"] as? String == "session.started" { self.started = true }
+                self.onEvent?(event)
+            }
+            voice.onLevels = { [weak self] in self?.onLevels?($0, $1) }
+            voice.onFailure = { [weak self] in self?.onFailure?($0) }
+            try await voice.connect(instructions: instructions)
+            return
+        }
         // WebRTC reapplies this configuration when its audio unit starts.
         // Setting AVAudioSession alone loses the speaker preference at that point.
         let audioConfiguration = RTCAudioSessionConfiguration()
@@ -132,20 +146,24 @@ struct HostedConnectRequest {
     }
 
     @discardableResult func send(_ event: [String: Any]) -> Bool {
+        if let gemini { return gemini.send(event) }
         guard let channel, channel.readyState == .open, let data = try? JSONSerialization.data(withJSONObject: event) else { return false }
         return channel.sendData(RTCDataBuffer(data: data, isBinary: false))
     }
     func mute(_ muted: Bool) {
         isMuted = muted; localTrack?.isEnabled = !muted
+        if let gemini { gemini.mute(muted); return }
         _ = send(["type": muted ? "session.input_audio.mute" : "session.input_audio.unmute", "event_id": UUID().uuidString])
     }
     func close() {
         networkRecovery.connected()
         closing = true; localTrack?.isEnabled = false; isMuted = true
+        if let gemini { gemini.close(); return }
         _ = send(["type": "session.close", "event_id": UUID().uuidString])
         closeHostedSession()
     }
     func disconnect() {
+        gemini?.disconnect(); gemini = nil
         networkRecovery.connected()
         closeHostedSession()
         hostedLease = nil; hostedClient = nil
@@ -247,6 +265,284 @@ struct HostedConnectRequest {
             case .timeout: "The voice connection took too long. Please try again."
             }
         }
+    }
+}
+
+@MainActor private final class GeminiConversationAudio {
+    private enum Outbound: Sendable {
+        case audio(UUID, Data, Double)
+        case text(String, String)
+        case endAudio
+    }
+
+    private let engine = AVAudioEngine()
+    private let player = AVAudioPlayerNode()
+    private let playbackFormat = AVAudioFormat(standardFormatWithSampleRate: 24_000, channels: 1)!
+    private let outbox = AsyncStream.makeStream(of: Outbound.self, bufferingPolicy: .bufferingOldest(24))
+    private var socket: GeminiLiveSocket?
+    private var sender: Task<Void, Never>?
+    private var monitor: Task<Void, Never>?
+    private var closeTimer: Task<Void, Never>?
+    private var audioActive = false
+    private var captureID: UUID?
+    private var playbackID = UUID()
+    private var queuedFrames = 0
+    private var startTime: TimeInterval?
+    private var inputLevel = 0.0
+    private var outputLevel = 0.0
+    private var closing = false
+    var onEvent: (([String: Any]) -> Void)?
+    var onLevels: ((Double, Double) -> Void)?
+    var onFailure: ((String) -> Void)?
+
+    func connect(instructions: String) async throws {
+        guard let client = HostedClient.shared else { throw HostedError.unavailable }
+        let grant = try await client.gemini("live-token", body: ["instructions": instructions])
+        try Task.checkCancellation()
+        let dates = ISO8601DateFormatter()
+        dates.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        guard let token = grant["token"] as? String, token.hasPrefix("auth_tokens/"),
+              let model = grant["model"] as? String, model == "gemini-3.8-live",
+              let expiryText = grant["expiresAt"] as? String,
+              let expiry = dates.date(from: expiryText), expiry.timeIntervalSinceNow > 0 else {
+            throw HostedError.invalidResponse
+        }
+        let config = URLSessionConfiguration.ephemeral
+        let socket = GeminiLiveSocket(tokenIssuer: { token },
+            session: URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil))
+        self.socket = socket
+        socket.onEvent = { [weak self] in self?.handle($0) }
+        socket.onFailure = { [weak self] message in
+            guard let self else { return }
+            if self.closing { self.finish() } else { self.onFailure?(message) }
+        }
+        let timeout = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(15)) } catch { return }
+            self?.onFailure?("Gemini did not start in time. Try again.")
+        }
+        defer { timeout.cancel() }
+        do {
+            try await socket.connect(model: model, instructions: instructions, voice: "Puck")
+            while !socket.ready { try await Task.sleep(for: .milliseconds(50)) }
+            try Task.checkCancellation()
+            try startAudio()
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw LiveTransport.TransportError.connection
+        }
+        startTime = ProcessInfo.processInfo.systemUptime
+        let stream = outbox.stream
+        sender = Task { [weak self] in
+            for await frame in stream {
+                guard !Task.isCancelled, let self else { return }
+                do {
+                    switch frame {
+                    case .audio(let id, let data, let level):
+                        guard self.captureID == id, !self.closing else { continue }
+                        self.inputLevel = level
+                        try await socket.sendAudio(data)
+                    case .text(let id, let text):
+                        guard !self.closing else { continue }
+                        try await socket.sendText(text)
+                        self.onEvent?(["type": "session.gemini.appended", "client_event_id": id])
+                    case .endAudio:
+                        try await socket.endAudioStream()
+                    }
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    if self.closing { self.finish() }
+                    else { self.onFailure?("The Gemini connection ended. Your conversation has been saved.") }
+                    return
+                }
+            }
+        }
+        monitor = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+                guard let self, !self.closing else { return }
+                if Date() >= expiry.addingTimeInterval(-1) {
+                    self.finish(reason: "Time limit")
+                    return
+                }
+                self.onLevels?(self.captureID == nil ? 0 : self.inputLevel, self.queuedFrames > 0 ? self.outputLevel : 0)
+                self.inputLevel *= 0.35
+            }
+        }
+        onEvent?(["type": "session.started"])
+    }
+
+    private func startAudio() throws {
+        let audio = AVAudioSession.sharedInstance()
+        try audio.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP])
+        try audio.setActive(true)
+        audioActive = true
+        try engine.inputNode.setVoiceProcessingEnabled(true)
+        engine.attach(player)
+        engine.connect(player, to: engine.mainMixerNode, format: playbackFormat)
+        try startCapture()
+        engine.prepare()
+        try engine.start()
+        player.play()
+    }
+
+    private func startCapture() throws {
+        let input = engine.inputNode
+        let source = input.outputFormat(forBus: 0)
+        guard source.sampleRate > 0, source.channelCount > 0,
+              let target = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: true),
+              let converter = AVAudioConverter(from: source, to: target) else { throw LiveTransport.TransportError.connection }
+        let id = UUID()
+        let continuation = outbox.continuation
+        captureID = id
+        input.installTap(onBus: 0, bufferSize: 1024, format: source,
+                         block: Self.captureTap(source: source, target: target, converter: converter, id: id, into: continuation))
+    }
+
+    private nonisolated static func captureTap(source: AVAudioFormat, target: AVAudioFormat, converter: AVAudioConverter,
+                                               id: UUID, into continuation: AsyncStream<Outbound>.Continuation) -> AVAudioNodeTapBlock {
+        { buffer, _ in
+            let capacity = AVAudioFrameCount(ceil(Double(buffer.frameLength) * target.sampleRate / source.sampleRate)) + 32
+            guard let converted = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else { return }
+            var supplied = false
+            let status = converter.convert(to: converted, error: nil) { _, status in
+                status.pointee = supplied ? .noDataNow : .haveData
+                defer { supplied = true }
+                return supplied ? nil : buffer
+            }
+            guard status != .error, let samples = converted.int16ChannelData?[0] else { return }
+            let count = Int(converted.frameLength)
+            guard count > 0 else { return }
+            let data = Data(bytes: samples, count: count * MemoryLayout<Int16>.size)
+            let energy = (0..<count).reduce(0.0) { sum, i in
+                let sample = Double(samples[i]) / 32_768
+                return sum + sample * sample
+            }
+            continuation.yield(.audio(id, data, min(1, 4 * sqrt(energy / Double(count)))))
+        }
+    }
+
+    private func stopCapture() {
+        guard captureID != nil else { return }
+        captureID = nil
+        engine.inputNode.removeTap(onBus: 0)
+        inputLevel = 0
+    }
+
+    func mute(_ muted: Bool) {
+        guard !closing else { return }
+        if muted {
+            stopCapture()
+            if case .dropped = outbox.continuation.yield(.endAudio) {
+                onFailure?("The Gemini audio connection could not keep up.")
+            }
+        } else if captureID == nil {
+            do { try startCapture() } catch { onFailure?("The microphone could not be restarted.") }
+        }
+    }
+
+    func send(_ event: [String: Any]) -> Bool {
+        guard !closing, let id = event["event_id"] as? String, let type = event["type"] as? String,
+              let content = event["content"] as? String else { return false }
+        let text: String
+        switch type {
+        case "session.instructions.append": text = "Tutor direction: " + content
+        case "session.commentary.append": text = "Speak this reply to the learner: " + content
+        case "session.thinking.append": text = "Conversation context: " + content
+        default: return false
+        }
+        if case .enqueued = outbox.continuation.yield(.text(id, text)) { return true }
+        return false
+    }
+
+    private func handle(_ event: GeminiLiveProtocol.Event) {
+        guard startTime != nil else { return }
+        switch event {
+        case .audioPCM24k(let data): if !closing { play(data) }
+        case .interrupted: stopPlayback(restart: !closing)
+        case .userTranscript(let text): transcript(text, direction: "input")
+        case .assistantTranscript(let text): transcript(text, direction: "output")
+        case .turnComplete: if closing { finish() }
+        case .goAway: finish(reason: "Gemini ended the session")
+        case .setupComplete, .sessionResumptionToken: break
+        }
+    }
+
+    private var elapsed: Double { startTime.map { ProcessInfo.processInfo.systemUptime - $0 } ?? 0 }
+
+    private func transcript(_ text: String, direction: String) {
+        let time = Int(elapsed * 1_000)
+        onEvent?(["type": "session.\(direction)_transcript.delta", "delta": text, "start_ms": time, "end_ms": time])
+    }
+
+    private func play(_ data: Data) {
+        let count = data.count / 2
+        guard count > 0, count <= 24_000 * 12 - queuedFrames,
+              let buffer = AVAudioPCMBuffer(pcmFormat: playbackFormat, frameCapacity: AVAudioFrameCount(count)),
+              let samples = buffer.floatChannelData?[0] else {
+            onFailure?("The Gemini audio connection could not keep up."); return
+        }
+        buffer.frameLength = AVAudioFrameCount(count)
+        var energy = 0.0
+        data.withUnsafeBytes { bytes in
+            for i in 0..<count {
+                let raw = bytes.loadUnaligned(fromByteOffset: 2 * i, as: Int16.self)
+                let sample = Float(Int16(littleEndian: raw)) / 32_768
+                samples[i] = sample
+                energy += Double(sample * sample)
+            }
+        }
+        queuedFrames += count
+        outputLevel = max(0.04, min(1, 4 * sqrt(energy / Double(count))))
+        let id = playbackID
+        player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.playbackID == id else { return }
+                self.queuedFrames -= count
+            }
+        }
+    }
+
+    private func stopPlayback(restart: Bool) {
+        playbackID = UUID(); queuedFrames = 0; outputLevel = 0
+        player.stop()
+        if restart { player.play() }
+    }
+
+    func close() {
+        guard !closing else { return }
+        closing = true
+        let flush = captureID != nil
+        stopCapture(); stopPlayback(restart: false)
+        if flush { outbox.continuation.yield(.endAudio) }
+        closeTimer = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(800)) } catch { return }
+            self?.finish()
+        }
+    }
+
+    private func finish(reason: String = "Ended by you") {
+        guard startTime != nil else { return }
+        let duration = elapsed
+        disconnect()
+        onEvent?(["type": "session.closed", "reason": reason, "usage": ["seconds": duration]])
+    }
+
+    func disconnect() {
+        closing = true; startTime = nil
+        outbox.continuation.finish()
+        sender?.cancel(); sender = nil
+        monitor?.cancel(); monitor = nil
+        closeTimer?.cancel(); closeTimer = nil
+        socket?.disconnect(); socket = nil
+        stopCapture()
+        if audioActive {
+            stopPlayback(restart: false)
+            engine.stop()
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            audioActive = false
+        }
+        onLevels?(0, 0)
     }
 }
 

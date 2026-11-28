@@ -41,7 +41,7 @@ import MuralCore
         UserDefaults.standard.removeObject(forKey: continuationKey)
     }
     private func restoreContinuation() {
-        guard !isRunning, !hasContinuation, conversationProvider == .hosted,
+        guard !HostedClient.usesGeminiPreview, !isRunning, !hasContinuation, conversationProvider == .hosted,
               let config = ManagedAccountConfiguration.load(),
               let member = try? ManagedAccountKeychain(scope: config.storageScope).load(), member.isUsable(scope: config.storageScope),
               let data = UserDefaults.standard.data(forKey: continuationKey),
@@ -176,7 +176,8 @@ import MuralCore
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--preview") { showSettings = true; return }
         #endif
-        guard conversationProvider != .personalKey || CredentialStore.hasKey else { requestAdvancedFocus = true; showSettings = true; return }
+        let gemini = HostedClient.usesGeminiPreview
+        guard gemini || conversationProvider != .personalKey || CredentialStore.hasKey else { requestAdvancedFocus = true; showSettings = true; return }
         releaseBackgroundWork()
         cancelReset(); meanings.reset()
         error = nil; hostedAccessFailure = nil; notice = nil; lastAssessmentKey = ""
@@ -194,13 +195,13 @@ import MuralCore
         let instructions = TeachingPolicy.voice(language: language, learner: learner, theme: selectedTheme, interests: store.preferences.interests, meaningLanguage: store.preferences.meaningLanguage)
         api.conversationProvider = conversationProvider
         api.hostedLease = nil
-        if conversationProvider == .personalKey { api.beginVoiceCredential() }
+        if !gemini && conversationProvider == .personalKey { api.beginVoiceCredential() }
         connectionTask = Task { [weak self] in
             guard let self else { return }
-            var checkingHostedAccess = self.conversationProvider == .hosted
+            var checkingHostedAccess = !gemini && self.conversationProvider == .hosted
             do {
                 var hosted: HostedConnectRequest?
-                if self.conversationProvider == .hosted {
+                if !gemini && self.conversationProvider == .hosted {
                     guard let client = HostedClient.shared else { throw HostedError.unavailable }
                     let member: ManagedAccountSession?
                     if let config = ManagedAccountConfiguration.load() {
@@ -231,8 +232,13 @@ import MuralCore
             catch is CancellationError { return }
             catch {
                 guard self.session?.id == generation, self.state == .connecting || self.state == .active else { return }
-                if self.conversationProvider == .personalKey { self.personalKeyFailure = error as? ProviderFailure }
-                if self.conversationProvider == .hosted {
+                if gemini, (error as? HostedError)?.needsSignInRecovery == true {
+                    self.hostedAccessFailure = .signInRequired
+                    self.fail("Sign in to your Mural test account to start a Gemini conversation.")
+                    return
+                }
+                if !gemini && self.conversationProvider == .personalKey { self.personalKeyFailure = error as? ProviderFailure }
+                if !gemini && self.conversationProvider == .hosted {
                     self.hostedAccessFailure = (error as? HostedError) ?? (checkingHostedAccess ? .unavailable : nil)
                 }
                 self.fail(error.localizedDescription)
@@ -817,8 +823,14 @@ import MuralCore
                 return false
             }
             addUsage(result.usage)
-            guard append("thinking", "The learner typed (data): \(String(clean.prefix(650)))"),
-                  append("commentary", result.text) else {
+            let sent: Bool
+            if HostedClient.usesGeminiPreview {
+                sent = append("commentary", result.text)
+            } else {
+                sent = append("thinking", "The learner typed (data): \(String(clean.prefix(650)))")
+                    && append("commentary", result.text)
+            }
+            guard sent else {
                 typedReplyError = "Your reply couldn’t be sent. Check your connection and try again."
                 return false
             }
@@ -858,7 +870,7 @@ import MuralCore
         let targetLanguage = language, generation = languageGeneration
         if let cached = store.learningSessions.flatMap(\.topics).first(where: { $0.languageID == targetLanguage.id && $0.query.lowercased() == query.lowercased() && $0.isFresh }) { return cached }
         guard hasAIConsent else { throw AIProcessingConsent.ConsentError.required }
-        if conversationProvider == .hosted && api.hostedLease == nil { throw HostedError.personalKeyRequired }
+        if !HostedClient.usesGeminiPreview && conversationProvider == .hosted && api.hostedLease == nil { throw HostedError.personalKeyRequired }
         let result = try await api.respond(instructions: TeachingPolicy.currentTopic(language: targetLanguage), input: String(query.prefix(500)), search: true, purpose: "topic")
         guard generation == languageGeneration else { throw CancellationError() }
         guard !result.sources.isEmpty else { throw TopicError.unsourced }

@@ -3,7 +3,7 @@ import Foundation
 /// A transport-neutral codec. No API keys, network calls, UI changes, or audio capture.
 /// Intended to live alongside Mural's existing LiveTransport until the new provider
 /// is explicitly selected and its native audio pipeline has been validated.
-enum GeminiLiveProtocol {
+public enum GeminiLiveProtocol {
     enum Failure: Error, Equatable {
         case invalidMessage
         case invalidAudio
@@ -11,7 +11,7 @@ enum GeminiLiveProtocol {
         case providerError
     }
 
-    enum Event: Equatable {
+    public enum Event: Equatable {
         case setupComplete
         case userTranscript(String)
         case assistantTranscript(String)
@@ -26,16 +26,17 @@ enum GeminiLiveProtocol {
         let clean = model.trimmingCharacters(in: .whitespacesAndNewlines)
         let name = clean.hasPrefix("models/") ? String(clean.dropFirst(7)) : clean
         guard !name.isEmpty, name.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == ".") }) else { throw Failure.invalidModel }
-        var config: [String: Any] = [
+        var generation: [String: Any] = ["responseModalities": ["AUDIO"], "maxOutputTokens": 1024]
+        if let voice, !voice.isEmpty {
+            generation["speechConfig"] = ["voiceConfig": ["prebuiltVoiceConfig": ["voiceName": voice]]]
+        }
+        let config: [String: Any] = [
             "model": clean.hasPrefix("models/") ? clean : "models/\(clean)",
-            "responseModalities": ["AUDIO"],
+            "generationConfig": generation,
             "systemInstruction": ["parts": [["text": instructions]]],
             "inputAudioTranscription": [:] as [String: String],
             "outputAudioTranscription": [:] as [String: String]
         ]
-        if let voice, !voice.isEmpty {
-            config["speechConfig"] = ["voiceConfig": ["prebuiltVoiceConfig": ["voiceName": voice]]]
-        }
         return try JSONSerialization.data(withJSONObject: ["setup": config])
     }
 
@@ -80,7 +81,7 @@ enum GeminiLiveProtocol {
                 for part in parts {
                     guard let blob = part["inlineData"] as? [String: Any] else { continue }
                     guard let mime = blob["mimeType"] as? String,
-                          mime == "audio/pcm;rate=24000",
+                          mime == "audio/pcm;rate=24000" || mime == "audio/pcm",
                           let base64 = blob["data"] as? String,
                           let bytes = Data(base64Encoded: base64), !bytes.isEmpty, bytes.count.isMultiple(of: 2) else { throw Failure.invalidAudio }
                     events.append(.audioPCM24k(bytes))

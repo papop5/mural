@@ -146,6 +146,20 @@ Local verification on 12 September 2026: TypeScript build and checks passed. **4
 
 ## Provider contracts
 
+### iOS Gemini preview
+
+The iOS validation workflow builds an unsigned IPA for `https://sandbox-api.mural.chat`. The normal iOS build and the server leave Gemini preview disabled by default. The sandbox requires a signed-in Mural member on the preview allowlist.
+
+For a sandbox rollout, apply migration 036 and `operations/gemini-preview-runtime-grants.sql` with the existing deployment process. Use a dedicated Google AI Studio project on the Free tier, with Cloud Billing unlinked. Set `GEMINI_PREVIEW_ENABLED=true`, `GEMINI_PREVIEW_FREE_TIER_CONFIRMED=true`, the server-only `GEMINI_PREVIEW_API_KEY`, and the comma-separated member IDs in `GEMINI_PREVIEW_ACCOUNTS` in the sandbox deployment configuration. Confirm the provider tier in AI Studio before enabling and keep the key scoped to the Gemini API. The confirmation variable records the operator's check. The Gemini API does not report the billing tier to this application.
+
+The API admits up to three single-use Live grants and 20 Flash-Lite calls per member per UTC day, and up to 12 Live grants and 80 Flash-Lite calls globally. Grants pin the model and audio configuration and expire within three minutes of issuance. Text calls cap request size and output tokens. The preview uses neither Mural minutes nor grounding, and it makes no automatic retries. Quota is reserved before contacting the provider, including for provider errors.
+
+After deployment, verify readiness, a Gemini request without credentials returning `401`, and signed-in access with an allowlisted test member. Then use a signed iPhone build to verify audio in both directions, both caption streams, speaking over the assistant, mute and unmute, cancellation, close, reconnect by starting a new session, typed replies, translation, evaluation, and saved history. Keep test content synthetic on the free tier. Disable the preview and restart the sandbox to stop new grants and text calls. Already issued grants expire independently.
+
+References for [Live authentication](https://ai.google.dev/gemini-api/docs/ephemeral-tokens), [provider pricing](https://ai.google.dev/gemini-api/docs/pricing), and [Gemini API terms](https://ai.google.dev/gemini-api/terms).
+
+### OpenAI, Apple and Stripe
+
 The adapter follows [OpenAI WebRTC creation](https://developers.openai.com/api/docs/guides/voice-webrtc?api=live), [authenticated sideband controls](https://developers.openai.com/api/docs/guides/voice-server-controls?api=live), [cumulative and final usage](https://developers.openai.com/api/docs/guides/live-conversations#usage-and-graceful-close), and the [hangup endpoint](https://developers.openai.com/api/reference/typescript/resources/live/subresources/sessions/methods/hangup). The WebRTC/SIP documentation discrepancy above remains an activation blocker.
 
 Apple revocation follows [authorization-code validation](https://developer.apple.com/documentation/signinwithapplerestapi/generate-and-validate-tokens), [token revocation](https://developer.apple.com/documentation/signinwithapplerestapi/revoke-tokens), and the [client-secret contract linked from Apple's Sign in with Apple documentation](https://developer.apple.com/documentation/accountorganizationaldatasharing/creating-a-client-secret). Checkout retry handling follows [Stripe's idempotency retention contract](https://docs.stripe.com/api/idempotent_requests).

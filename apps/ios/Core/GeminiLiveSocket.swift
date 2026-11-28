@@ -6,7 +6,7 @@ import FoundationNetworking
 /// Network layer only; intentionally does not import UIKit or touch Mural's existing UI.
 /// A trusted token issuer must supply an ephemeral Gemini Live token. Never put a
 /// long-lived Google developer API key into the distributed application bundle.
-@MainActor final class GeminiLiveSocket {
+@MainActor public final class GeminiLiveSocket {
     enum SocketError: LocalizedError {
         case alreadyConnected, notConnected, invalidToken, closed, frameTooLarge
         var errorDescription: String? {
@@ -19,9 +19,9 @@ import FoundationNetworking
             }
         }
     }
-    typealias TokenIssuer = @Sendable () async throws -> String
-    var onEvent: ((GeminiLiveProtocol.Event) -> Void)?
-    var onFailure: ((String) -> Void)?
+    public typealias TokenIssuer = @Sendable () async throws -> String
+    public var onEvent: ((GeminiLiveProtocol.Event) -> Void)?
+    public var onFailure: ((String) -> Void)?
     private let tokenIssuer: TokenIssuer
     private let session: URLSession
     private var socket: URLSessionWebSocketTask?
@@ -29,15 +29,15 @@ import FoundationNetworking
     private var connectionID = UUID()
     private var connecting = false
     private(set) var connected = false
-    private(set) var ready = false
+    public private(set) var ready = false
     private(set) var resumptionHandle: String?
 
-    init(tokenIssuer: @escaping TokenIssuer, session: URLSession = .shared) {
+    public init(tokenIssuer: @escaping TokenIssuer, session: URLSession = .shared) {
         self.tokenIssuer = tokenIssuer
         self.session = session
     }
 
-    func connect(model: String, instructions: String, voice: String? = nil) async throws {
+    public func connect(model: String, instructions: String, voice: String? = nil) async throws {
         guard socket == nil, !connecting else { throw SocketError.alreadyConnected }
         connecting = true
         let id = UUID()
@@ -58,6 +58,7 @@ import FoundationNetworking
         components.queryItems = [URLQueryItem(name: "access_token", value: credential)]
         guard let url = components.url else { throw SocketError.invalidToken }
         let task = session.webSocketTask(with: url)
+        task.maximumMessageSize = 4_194_304
         socket = task
         ready = false
         connected = false
@@ -75,19 +76,19 @@ import FoundationNetworking
         }
     }
 
-    func sendAudio(_ pcm16kMono: Data) async throws {
+    public func sendAudio(_ pcm16kMono: Data) async throws {
         guard ready, let socket else { throw SocketError.notConnected }
         try await socket.send(.string(String(decoding: GeminiLiveProtocol.audioChunk(pcm16kMono), as: UTF8.self)))
     }
-    func sendText(_ text: String) async throws {
+    public func sendText(_ text: String) async throws {
         guard ready, let socket else { throw SocketError.notConnected }
         try await socket.send(.string(String(decoding: GeminiLiveProtocol.text(text), as: UTF8.self)))
     }
-    func endAudioStream() async throws {
+    public func endAudioStream() async throws {
         guard ready, let socket else { throw SocketError.notConnected }
         try await socket.send(.string(String(decoding: GeminiLiveProtocol.audioStreamEnd(), as: UTF8.self)))
     }
-    func disconnect() {
+    public func disconnect() {
         connectionID = UUID(); connecting = false
         receiving?.cancel(); receiving = nil
         socket?.cancel(with: .normalClosure, reason: nil)
