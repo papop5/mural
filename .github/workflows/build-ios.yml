@@ -101,6 +101,7 @@ jobs:
             -parallel-testing-enabled NO \
             -only-testing:MuralUITests/MuralUITests/testTalkControlsStayPutWhenConversationStartsAndMeaningFails \
             -only-testing:MuralUITests/MuralUITests/testThemeSurvivesNavigationToWords \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=YES \
             CODE_SIGNING_ALLOWED=NO \
             test 2>&1 | tee ios-ui-tests.log
 
