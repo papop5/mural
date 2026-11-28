@@ -1,6 +1,7 @@
 import Foundation
 import AVFoundation
 import MuralCore
+import os
 @preconcurrency import WebRTC
 
 enum ConnectionState: Equatable { case idle, connecting, active, closing, ended, failed }
@@ -404,11 +405,14 @@ struct HostedConnectRequest {
         { buffer, _ in
             let capacity = AVAudioFrameCount(ceil(Double(buffer.frameLength) * target.sampleRate / source.sampleRate)) + 32
             guard let converted = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else { return }
-            var supplied = false
+            let input = OSAllocatedUnfairLock(uncheckedState: Optional(buffer))
             let status = converter.convert(to: converted, error: nil) { _, status in
-                status.pointee = supplied ? .noDataNow : .haveData
-                defer { supplied = true }
-                return supplied ? nil : buffer
+                input.withLockUnchecked { pending in
+                    let buffer = pending
+                    pending = nil
+                    status.pointee = buffer == nil ? .noDataNow : .haveData
+                    return buffer
+                }
             }
             guard status != .error, let samples = converted.int16ChannelData?[0] else { return }
             let count = Int(converted.frameLength)

@@ -4,6 +4,7 @@ import XCTest
 @MainActor final class MeaningTests: XCTestCase {
     @MainActor private final class Translator {
         var requests: [MeaningRequest] = []
+        var requestTimes: [ContinuousClock.Instant] = []
         var pending: [CheckedContinuation<MeaningResult, Error>] = []
         var partials: [@MainActor (String) -> Void] = []
         func stream(_ request: MeaningRequest, onText: @escaping @MainActor (String) -> Void) async throws -> MeaningResult {
@@ -12,6 +13,7 @@ import XCTest
         }
         func translate(_ request: MeaningRequest) async throws -> MeaningResult {
             requests.append(request)
+            requestTimes.append(.now)
             // Intentionally ignores cancellation to exercise late network responses.
             return try await withCheckedThrowingContinuation { pending.append($0) }
         }
@@ -171,10 +173,9 @@ import XCTest
         XCTAssertEqual(translator.requests[0].text, "Godt å høre!")
         controller.update(request("Godt å høre! Hva har du gjort i dag?", revision: 2))
         translator.succeed("Good to hear!")
-        try? await Task.sleep(for: .milliseconds(50))
-        XCTAssertEqual(translator.requests.count, 1)
         await waitUntil { translator.requests.count == 2 }
         XCTAssertEqual(translator.requests[1].text, "Godt å høre! Hva har du gjort i dag?")
+        XCTAssertGreaterThanOrEqual(translator.requestTimes[0].duration(to: translator.requestTimes[1]), .milliseconds(180))
         translator.succeed("Good to hear! What did you do today?")
         await waitUntil { !controller.isLoading }
     }
