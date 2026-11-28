@@ -86,6 +86,23 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Verify Talk layout and navigation in the iPhone simulator
+        run: |
+          set -euo pipefail
+          DEVICE="$(xcrun simctl list devices available -j | jq -er '[.devices | to_entries | sort_by(.key) | reverse | .[].value[] | select(.name | startswith("iPhone")) | .udid][0]')"
+          xcodebuild \
+            -project apps/ios/Mural.xcodeproj \
+            -scheme Mural \
+            -configuration Debug \
+            -destination "platform=iOS Simulator,id=$DEVICE" \
+            -destination-timeout 120 \
+            -derivedDataPath "$RUNNER_TEMP/MuralSimulator" \
+            -parallel-testing-enabled NO \
+            -only-testing:MuralUITests/MuralUITests/testTalkControlsStayPutWhenConversationStartsAndMeaningFails \
+            -only-testing:MuralUITests/MuralUITests/testThemeSurvivesNavigationToWords \
+            CODE_SIGNING_ALLOWED=NO \
+            test 2>&1 | tee ios-ui-tests.log
+
       - name: Upload validation logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -94,5 +111,6 @@ jobs:
           path: |
             swift-tests.log
             ios-build.log
+            ios-ui-tests.log
           if-no-files-found: ignore
           retention-days: 7
