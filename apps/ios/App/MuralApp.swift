@@ -72,6 +72,8 @@ private struct AppleLine: Codable, Identifiable {
         }
         transcript = ""
         speechTask?.cancel()
+        try? AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothHFP])
+        try? AVAudioSession.sharedInstance().setActive(true)
         speechRequest = SFSpeechAudioBufferRecognitionRequest()
         guard let speechRequest else { return }
         speechRequest.requiresOnDeviceRecognition = true
@@ -161,7 +163,7 @@ private struct AppleLine: Codable, Identifiable {
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = AVSpeechSynthesisVoice(language: "en-US")
         utterance.rate = 0.46
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio, options: [.defaultToSpeaker])
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio)
         try? AVAudioSession.sharedInstance().setActive(true)
         isSpeaking = true
         speaker.speak(utterance)
