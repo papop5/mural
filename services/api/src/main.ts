@@ -19,6 +19,7 @@ import { InstallationGuestMinuteAttestor } from './guest-minutes.js';
 import { webPurchaseConfig } from './web-purchase-config.js';
 import { ResendPurchaseEmails } from './web-purchase-email.js';
 import { WebPurchases } from './web-purchases.js';
+import { configuredGeminiPreview } from './gemini-preview.js';
 
 const diagnostics = new Diagnostics(record => { console.log(JSON.stringify(record)); });
 const databaseURL = process.env.DATABASE_URL;
@@ -47,6 +48,7 @@ try {
       new URL(databaseURL).pathname!=='/mural_sandbox' || minuteCommerce?.environment!=='test'))
     throw new Error('Sandbox funding requires the isolated sandbox database, origin and commerce bindings.');
   if (deploymentEnvironment==='live' && origin.hostname==='sandbox-api.mural.chat') throw new Error('Sandbox database was not provisioned.');
+  const geminiPreview = configuredGeminiPreview(db, process.env, deploymentEnvironment === 'test');
   const accessMode = process.env.HOSTED_VOICE_ACCESS ?? 'restricted-test';
   if (!['restricted-test','public-minutes'].includes(accessMode)) throw new Error('Invalid hosted access mode.');
   const publicMinuteAccess = accessMode==='public-minutes';
@@ -122,8 +124,9 @@ try {
   const app = createApp({ db, auth: { googleClientID: process.env.GOOGLE_CLIENT_ID, googleIOSClientIDs, appleClientID: appleClient,
     googleAndroidServerClientID, googleAndroidClientIDs }, payments, appleRevoker, hosted, hostedHelpers,
     minuteCommerce, accessRequests, accounts, aiReports,guestMinuteAttestor,webPurchases,
-    diagnostics });
+    diagnostics, geminiPreview });
   const cleanup = setInterval(() => {
+    void geminiPreview?.prune().catch(error => { diagnostics.record('background_failed', { operation: 'retention.gemini_preview' }, error); });
     void pruneAuthenticationRecords(db).catch(error => { diagnostics.record('background_failed', { operation: 'retention.accounts' }, error); });
     void pruneAccessRequests(db).catch(error => { diagnostics.record('background_failed', { operation: 'retention.access_requests' }, error); });
     void pruneAIReports(db).catch(error => { diagnostics.record('background_failed', { operation: 'retention.reports' }, error); });

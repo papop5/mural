@@ -307,6 +307,9 @@ struct SettingsView: View {
     @State private var account = ManagedAccountStore()
     @State private var hasKey = Self.initialHasKey()
     @State private var showingKey = false
+    @State private var personalGeminiKey = ""
+    @State private var geminiKeySaved = GeminiPersonalKeyStore.hasKey
+    @State private var geminiKeyNotice: String?
     @State private var saveAndUseKey = false
     @State private var confirmingPersonalKey = false
     @State private var showingHostedSwitch = false
@@ -355,22 +358,53 @@ struct SettingsView: View {
                         ForEach([5, 10, 15, 20, 30, 60], id: \.self) { Text("\($0) minutes").tag($0) }
                     }.pickerStyle(.menu).disabled(coordinator.isRunning)
                 } header: { Text("Conversation") } footer: {
-                    Text("Ends one conversation after the selected time. Your available Mural minutes are separate.")
+                    Text(HostedClient.usesGeminiPreview
+                         ? "Personal Gemini conversations last up to three minutes."
+                         : "Ends one conversation after the selected time. Your available Mural minutes are separate.")
                 }
                 Section("Your data") {
                     NavigationLink("Learning backup & data") { LearningBackupView(coordinator: coordinator) }
                 }
                 Section {
+                    if HostedClient.usesGeminiPreview {
+                        LabeledContent("Personal Gemini API key", value: geminiKeySaved ? "Saved on this iPhone" : "Not configured")
+                        SecureField("Paste Google AI Studio API key", text: $personalGeminiKey)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled().privacySensitive()
+                        Button("Save Gemini key") {
+                            do {
+                                try GeminiPersonalKeyStore.save(personalGeminiKey)
+                                personalGeminiKey = ""
+                                geminiKeySaved = true
+                                geminiKeyNotice = "Key saved in iPhone Keychain."
+                            } catch { geminiKeyNotice = error.localizedDescription }
+                        }.disabled(personalGeminiKey.isEmpty || coordinator.isRunning)
+                        if geminiKeySaved {
+                            Button("Remove Gemini key", role: .destructive) {
+                                do {
+                                    try GeminiPersonalKeyStore.delete()
+                                    geminiKeySaved = false
+                                    geminiKeyNotice = "Key removed from this iPhone."
+                                } catch { geminiKeyNotice = error.localizedDescription }
+                            }.disabled(coordinator.isRunning)
+                        }
+                        if let geminiKeyNotice { Text(geminiKeyNotice).font(.footnote) }
+                        Text("Personal testing only. Never enable billing in Google AI Studio. Up to 3 voice sessions and 20 text calls per UTC day on this device. Your API key is sent directly to Google.")
+                            .font(.footnote).foregroundStyle(MuralColor.secondary)
+                    }
                     Picker("Conversation access", selection: Binding(get: { coordinator.conversationProvider }, set: chooseProvider)) {
-                        Text("Mural minutes").tag(ConversationProvider.hosted)
-                        Text("My API key").tag(ConversationProvider.personalKey)
-                    }.pickerStyle(.menu).disabled(coordinator.isRunning)
+                        if HostedClient.usesGeminiPreview {
+                            Text("Personal Gemini API").tag(coordinator.conversationProvider)
+                        } else {
+                            Text("Mural minutes").tag(ConversationProvider.hosted)
+                            Text("My API key").tag(ConversationProvider.personalKey)
+                        }
+                    }.pickerStyle(.menu).disabled(coordinator.isRunning || HostedClient.usesGeminiPreview)
                         .accessibilityIdentifier("settings-conversation-access")
-                    if coordinator.conversationProvider == .personalKey {
+                    if !HostedClient.usesGeminiPreview && coordinator.conversationProvider == .personalKey {
                         Text("No Mural minute limit. OpenAI bills your account for usage.")
                             .font(.footnote).foregroundStyle(MuralColor.secondary)
                     }
-                    if hasKey || coordinator.conversationProvider == .personalKey {
+                    if !HostedClient.usesGeminiPreview && (hasKey || coordinator.conversationProvider == .personalKey) {
                         Button {
                             saveAndUseKey = coordinator.conversationProvider == .personalKey && !hasKey
                             showingKey = true
@@ -383,7 +417,7 @@ struct SettingsView: View {
                             .foregroundStyle(MuralColor.secondary)
                             .accessibilityIdentifier("advanced-provider-issue")
                     }
-                    if coordinator.conversationProvider == .personalKey {
+                    if !HostedClient.usesGeminiPreview && coordinator.conversationProvider == .personalKey {
                         LabeledContent("Recorded voice time", value: "\(Int(store.sessions.reduce(0) { $0 + $1.voiceSeconds }) / 60) min")
                         LabeledContent("Search calls recorded", value: "\(store.sessions.reduce(0) { $0 + $1.searchCalls })")
                         Text("Activity recorded on this iPhone; your OpenAI dashboard is authoritative for usage and charges.")
@@ -652,11 +686,14 @@ private struct AboutMuralView: View {
         Form {
             Section {
                 LabeledContent("Version", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0")
-                Link("AI Data Controls", destination: URL(string: "https://developers.openai.com/api/docs/guides/your-data")!)
+                Link("AI Data Controls", destination: URL(string: HostedClient.usesGeminiPreview
+                    ? "https://ai.google.dev/gemini-api/terms"
+                    : "https://developers.openai.com/api/docs/guides/your-data")!)
                 Button("Open-source notices") { notices = true }
             }
             Section {
-                Text("For Mural minutes, audio and selected text pass through Mural’s server to OpenAI. With your own key, they go directly to OpenAI. Raw audio is not saved by Mural.")
+                Text(HostedClient.usesGeminiPreview ? AIProcessingConsent.summary
+                     : "For Mural minutes, audio and selected text pass through Mural’s server to OpenAI. With your own key, they go directly to OpenAI. Raw audio is not saved by Mural.")
             }
         }.scrollContentBackground(.hidden).background(MuralColor.cream).navigationTitle("About Mural")
             .sheet(isPresented: $notices) {

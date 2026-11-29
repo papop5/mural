@@ -9,7 +9,7 @@
 <key>CFBundleShortVersionString</key><string>$(MARKETING_VERSION)</string>
 <key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
 <key>LSRequiresIPhoneOS</key><true/>
-<key>NSMicrophoneUsageDescription</key><string>Mural listens while you practise speaking. Your voice is sent to OpenAI during a conversation.</string>
+<key>NSMicrophoneUsageDescription</key><string>Mural uses the microphone for language practice. In the Gemini test build, your voice is sent to Google Gemini during a conversation.</string>
 <key>NSCameraUsageDescription</key><string>Mural's voice connection framework includes camera access. Mural's current conversations are voice only and do not capture photos or video.</string>
 <key>UIUserInterfaceStyle</key><string>Light</string>
 <key>UIBackgroundModes</key><array><string>audio</string></array>
@@ -19,6 +19,7 @@
 <key>ITSAppUsesNonExemptEncryption</key><false/>
 <key>MuralManagedAccountsEnabled</key><string>$(MURAL_MANAGED_ACCOUNTS_ENABLED)</string>
 <key>MuralManagedAPIURL</key><string>$(MURAL_MANAGED_API_URL)</string>
+<key>MuralGeminiPreview</key><string>$(MURAL_GEMINI_PREVIEW)</string>
 <key>MuralGoogleSignInEnabled</key><string>$(MURAL_GOOGLE_SIGN_IN_ENABLED)</string>
 <key>MuralGoogleClientID</key><string>$(MURAL_GOOGLE_CLIENT_ID)</string>
 <key>MuralAppleSignInEnabled</key><string>$(MURAL_APPLE_SIGN_IN_ENABLED)</string>
