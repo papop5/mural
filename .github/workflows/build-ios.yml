@@ -3,6 +3,11 @@ name: Mural iOS - Build Validation
 
 on:
   workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'apps/ios/**'
+      - '.github/workflows/build-ios.yml'
 
 permissions:
   contents: read
@@ -48,15 +53,17 @@ jobs:
           APP="$RUNNER_TEMP/MuralBuild/Build/Products/Debug-iphoneos/Mural.app"
           test -d "$APP"
           mkdir -p artifacts
-          ditto -c -k --keepParent "$APP" \
-            artifacts/Mural-unsigned-app.zip
+          mkdir -p "$RUNNER_TEMP/ipa/Payload"
+          ditto "$APP" "$RUNNER_TEMP/ipa/Payload/Mural.app"
+          (cd "$RUNNER_TEMP/ipa" && zip -qry "$GITHUB_WORKSPACE/artifacts/Mural-Apple-Intelligence-unsigned.ipa" Payload)
+          unzip -t artifacts/Mural-Apple-Intelligence-unsigned.ipa >/dev/null
 
       - name: Upload build artifact
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: mural-ios-unsigned
-          path: artifacts/Mural-unsigned-app.zip
+          name: mural-apple-intelligence-ios-unsigned
+          path: artifacts/Mural-Apple-Intelligence-unsigned.ipa
           retention-days: 7
 
       - name: Upload validation logs
