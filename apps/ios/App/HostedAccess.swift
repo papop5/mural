@@ -486,3 +486,117 @@ private struct GuestRecord: Codable {
 private extension Optional where Wrapped == HostedClient {
     func unwrap() throws -> HostedClient { guard let self else { throw HostedError.unavailable }; return self }
 }
+
+
+// Personal Gemini credential. Never bundle or log the key.
+// Only for a privately signed, user-owned iPhone build.
+enum GeminiPersonalKeyStore {
+    private static let service = "mural.personal.gemini.api-key.v1"
+    enum KeyError: LocalizedError {
+        case missing, invalid, storage
+        var errorDescription: String? {
+            switch self {
+            case .missing: "Add your Gemini API key in Settings before starting Talk."
+            case .invalid: "Enter a valid Gemini API key."
+            case .storage: "Could not access the iPhone Keychain. Unlock the device and retry."
+            }
+        }
+    }
+    static var hasKey: Bool { read() != nil }
+    static func read() -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: "personal-gemini",
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data, let key = String(data: data, encoding: .utf8) else { return nil }
+        return key
+    }
+    static func save(_ key: String) throws {
+        let value = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard value.hasPrefix("AIza"), value.count >= 20, value.count <= 256,
+              value.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else { throw KeyError.invalid }
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service, kSecAttrAccount as String: "personal-gemini"]
+        let payload = Data(value.utf8)
+        let update: [String: Any] = [kSecValueData as String: payload,
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly]
+        let existing = SecItemUpdate(query as CFDictionary, update as CFDictionary)
+        if existing == errSecSuccess { return }
+        guard existing == errSecItemNotFound else { throw KeyError.storage }
+        var insert = query
+        for (k, v) in update { insert[k] = v }
+        guard SecItemAdd(insert as CFDictionary, nil) == errSecSuccess else { throw KeyError.storage }
+    }
+    static func delete() throws {
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service, kSecAttrAccount as String: "personal-gemini"]
+        let status = SecItemDelete(query as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else { throw KeyError.storage }
+    }
+}
+
+/// On-device quota guard, not a provider billing control. Keep Cloud Billing unlinked.
+@MainActor enum GeminiPersonalQuota {
+    enum Limit: LocalizedError {
+        case reached
+        var errorDescription: String? { "Daily personal Gemini test limit reached on this device." }
+    }
+    static func reserve(_ purpose: String) throws {
+        let day = ISO8601DateFormatter().string(from: Date()).prefix(10)
+        let id = "mural.personal.gemini.quota.\(purpose).\(day)"
+        let limit = purpose == "live" ? 3 : 20
+        let existing = UserDefaults.standard.integer(forKey: id)
+        guard existing < limit else { throw Limit.reached }
+        UserDefaults.standard.set(existing + 1, forKey: id)
+    }
+}
+
+@MainActor enum GeminiPersonalAPI {
+    static let textModel = "gemini-2.5-flash-lite"
+    static let liveModel = "gemini-3.8-live"
+    static func generate(body: [String: Any]) async throws -> [String: Any] {
+        guard let key = GeminiPersonalKeyStore.read() else { throw GeminiPersonalKeyStore.KeyError.missing }
+        let instructions = body["instructions"] as? String ?? ""
+        let input = body["input"] as? String ?? ""
+        guard instructions.utf8.count <= 12_000, input.utf8.count <= 10_000 else {
+            throw HostedError.invalidResponse
+        }
+        try GeminiPersonalQuota.reserve("text")
+        var generation: [String: Any] = ["maxOutputTokens": 900]
+        if let schema = body["schema"] as? [String: Any] {
+            generation["responseMimeType"] = "application/json"
+            generation["responseJsonSchema"] = schema
+        }
+        let requestBody: [String: Any] = [
+            "systemInstruction": ["parts": [["text": instructions]]],
+            "contents": [["role": "user", "parts": [["text": input]]]],
+            "generationConfig": generation
+        ]
+        let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(textModel):generateContent")!
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue(key, forHTTPHeaderField: "x-goog-api-key")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.timeoutInterval = 40
+        request.httpBody = try JSONSerialization.data(withJSONObject: requestBody)
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpShouldSetCookies = false
+        let session = URLSession(configuration: configuration, delegate: NoRedirect(), delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        let (data, response) = try await session.data(for: request)
+        try Task.checkCancellation()
+        guard let http = response as? HTTPURLResponse else { throw HostedError.invalidResponse }
+        guard (200..<300).contains(http.statusCode) else {
+            throw HostedError.server(http.statusCode == 429 ? "gemini_preview_limit" : "gemini_preview_provider_unavailable", retryable: false)
+        }
+        guard data.count < 256_000, let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw HostedError.invalidResponse
+        }
+        return json
+    }
+}

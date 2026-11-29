@@ -19,10 +19,12 @@ import FoundationNetworking
             }
         }
     }
+    public enum Authentication { case ephemeralToken, apiKey }
     public typealias TokenIssuer = @Sendable () async throws -> String
     public var onEvent: ((GeminiLiveProtocol.Event) -> Void)?
     public var onFailure: ((String) -> Void)?
     private let tokenIssuer: TokenIssuer
+    private let authentication: Authentication
     private let session: URLSession
     private var socket: URLSessionWebSocketTask?
     private var receiving: Task<Void, Never>?
@@ -32,8 +34,10 @@ import FoundationNetworking
     public private(set) var ready = false
     private(set) var resumptionHandle: String?
 
-    public init(tokenIssuer: @escaping TokenIssuer, session: URLSession = .shared) {
+    public init(tokenIssuer: @escaping TokenIssuer, authentication: Authentication = .ephemeralToken,
+                session: URLSession = .shared) {
         self.tokenIssuer = tokenIssuer
+        self.authentication = authentication
         self.session = session
     }
 
@@ -50,12 +54,18 @@ import FoundationNetworking
             throw SocketError.invalidToken
         }
         let setup = try GeminiLiveProtocol.setup(model: model, instructions: instructions, voice: voice)
-        // Constrained endpoint only accepts short-lived access_token values.
+        // Personal mode uses the documented standard endpoint; ephemeral mode remains available.
         var components = URLComponents()
         components.scheme = "wss"
         components.host = "generativelanguage.googleapis.com"
-        components.path = "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained"
-        components.queryItems = [URLQueryItem(name: "access_token", value: credential)]
+        switch authentication {
+        case .apiKey:
+            components.path = "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+            components.queryItems = [URLQueryItem(name: "key", value: credential)]
+        case .ephemeralToken:
+            components.path = "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained"
+            components.queryItems = [URLQueryItem(name: "access_token", value: credential)]
+        }
         guard let url = components.url else { throw SocketError.invalidToken }
         let task = session.webSocketTask(with: url)
         task.maximumMessageSize = 4_194_304

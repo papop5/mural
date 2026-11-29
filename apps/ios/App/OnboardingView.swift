@@ -202,7 +202,7 @@ enum AIProcessingConsent {
     static var version: Int { HostedClient.usesGeminiPreview ? 2 : 1 }
     static var summary: String {
         if HostedClient.usesGeminiPreview {
-            return "With your permission, Mural sends audio to Google Gemini and sends selected conversation text through Mural’s test server to Gemini for replies, meanings and feedback. Google’s free-tier processing terms apply. You can withdraw permission in Settings → AI processing."
+            return "With your permission, Mural sends audio and selected conversation text directly to the Google Gemini API using the personal key stored on this iPhone. Google may process this data under its API free-tier terms, including data-use policies. You can withdraw permission in Settings → AI processing."
         }
         return "With your permission, Mural sends audio and selected text to OpenAI for conversations and meanings. Mural minutes pass through our server; your own key connects directly. Provider retention rules apply. You can withdraw permission in Settings → AI processing."
     }

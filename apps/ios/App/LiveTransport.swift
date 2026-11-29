@@ -297,19 +297,12 @@ struct HostedConnectRequest {
     var onFailure: ((String) -> Void)?
 
     func connect(instructions: String) async throws {
-        guard let client = HostedClient.shared else { throw HostedError.unavailable }
-        let grant = try await client.gemini("live-token", body: ["instructions": instructions])
-        try Task.checkCancellation()
-        let dates = ISO8601DateFormatter()
-        dates.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        guard let token = grant["token"] as? String, token.hasPrefix("auth_tokens/"),
-              let model = grant["model"] as? String, model == "gemini-3.8-live",
-              let expiryText = grant["expiresAt"] as? String,
-              let expiry = dates.date(from: expiryText), expiry.timeIntervalSinceNow > 0 else {
-            throw HostedError.invalidResponse
-        }
+        guard let token = GeminiPersonalKeyStore.read() else { throw GeminiPersonalKeyStore.KeyError.missing }
+        try GeminiPersonalQuota.reserve("live")
+        let model = GeminiPersonalAPI.liveModel
+        let expiry = Date().addingTimeInterval(180)
         let config = URLSessionConfiguration.ephemeral
-        let socket = GeminiLiveSocket(tokenIssuer: { token },
+        let socket = GeminiLiveSocket(tokenIssuer: { token }, authentication: .apiKey,
             session: URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil))
         self.socket = socket
         socket.onEvent = { [weak self] in self?.handle($0) }

@@ -177,6 +177,11 @@ import MuralCore
         if ProcessInfo.processInfo.arguments.contains("--preview") { showSettings = true; return }
         #endif
         let gemini = HostedClient.usesGeminiPreview
+        if gemini && !GeminiPersonalKeyStore.hasKey {
+            requestAdvancedFocus = true; showSettings = true
+            error = GeminiPersonalKeyStore.KeyError.missing.localizedDescription
+            return
+        }
         guard gemini || conversationProvider != .personalKey || CredentialStore.hasKey else { requestAdvancedFocus = true; showSettings = true; return }
         releaseBackgroundWork()
         cancelReset(); meanings.reset()
