@@ -4,13 +4,26 @@ import Translation
 import Speech
 import AVFoundation
 import Observation
+import MuralCore
 
 // This build deliberately has no network AI provider. Legacy code is not invoked.
 @main struct MuralApp: App {
+    @State private var store: LearningStore?
+    @State private var startupError: String?
+
+    init() {
+        do { _store = State(initialValue: try LearningStore()) }
+        catch { _startupError = State(initialValue: "Mural could not open the existing learning database. No data was deleted.") }
+    }
+
     var body: some Scene {
         WindowGroup {
-            AppleOnlyRoot()
-                .preferredColorScheme(.light)
+            if let store {
+                AppleOnlyRoot(store: store).preferredColorScheme(.light)
+            } else {
+                ContentUnavailableView("Learning data unavailable", systemImage: "externaldrive.badge.exclamationmark",
+                    description: Text(startupError ?? "Please keep your existing data and try again."))
+            }
         }
     }
 }
@@ -37,8 +50,11 @@ private struct AppleLine: Codable, Identifiable {
     private var modelTask: Task<Void, Never>?
     private var session: LanguageModelSession?
     private let storageKey = "mural.apple-only.transcripts.v1"
+    private let store: LearningStore
+    private var currentRecord: SessionRecord?
 
-    init() {
+    init(store: LearningStore) {
+        self.store = store
         if let stored = UserDefaults.standard.data(forKey: storageKey),
            let decoded = try? JSONDecoder().decode([AppleLine].self, from: stored) {
             lines = decoded
@@ -133,6 +149,7 @@ private struct AppleLine: Codable, Identifiable {
         isThinking = true
         status = "Apple Intelligence is preparing a reply"
         lines.append(AppleLine(role: "You", text: input))
+        record(input, speaker: .user)
         persist()
         do {
             if session == nil {
@@ -147,6 +164,7 @@ private struct AppleLine: Codable, Identifiable {
             let answer = result.content.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !answer.isEmpty else { throw NSError(domain: "Mural", code: 1) }
             lines.append(AppleLine(role: "Mural", text: answer))
+            record(answer, speaker: .assistant)
             persist()
             isThinking = false
             status = "Speaking"
@@ -174,10 +192,29 @@ private struct AppleLine: Codable, Identifiable {
         isSpeaking = false
     }
 
+    private func record(_ text: String, speaker: Speaker) {
+        if currentRecord == nil {
+            currentRecord = SessionRecord(languageID: store.language.id,
+                title: "Apple Intelligence English practice")
+        }
+        guard var record = currentRecord else { return }
+        let offset = record.nextTypedVoiceOffsetMS
+        record.append(Fragment(speaker: speaker, text: text, startMS: offset, endMS: offset + 1,
+            typed: speaker == .user))
+        currentRecord = record
+        store.save(record)
+    }
+
     func reset() {
         stopListening(send: false)
         stopSpeaking()
         session = nil
+        if var record = currentRecord {
+            record.endedAt = .now
+            record.endReason = "Ended by you"
+            store.save(record)
+            currentRecord = nil
+        }
         lines.removeAll()
         persist()
         status = "Ready to practice"
@@ -191,12 +228,18 @@ private struct AppleLine: Codable, Identifiable {
 }
 
 private struct AppleOnlyRoot: View {
-    @State private var tutor = AppleTutor()
+    let store: LearningStore
+    @State private var tutor: AppleTutor
+    init(store: LearningStore) {
+        self.store = store
+        _tutor = State(initialValue: AppleTutor(store: store))
+    }
     @State private var selection = 0
     @State private var typed = ""
     @State private var showSettings = false
     @State private var translationConfiguration: TranslationSession.Configuration?
     @State private var spanishTranslation = ""
+    @State private var translatedReplyID: UUID?
     @State private var translating = false
     private let orange = Color(red: 0.93, green: 0.37, blue: 0.18)
 
@@ -210,12 +253,20 @@ private struct AppleOnlyRoot: View {
         .sheet(isPresented: $showSettings) { settings }
         .translationTask(translationConfiguration) { session in
             guard let last = tutor.lines.last(where: { $0.role == "Mural" }) else { return }
+            let requestedID = last.id
             do {
                 let response = try await session.translate(last.text)
+                guard tutor.lines.last(where: { $0.role == "Mural" })?.id == requestedID else { return }
                 spanishTranslation = response.targetText
+                translatedReplyID = requestedID
             } catch {
                 tutor.error = "Apple Translation is unavailable: \(error.localizedDescription)"
             }
+            translating = false
+        }
+        .onChange(of: tutor.lines.count) { _, _ in
+            spanishTranslation = ""
+            translatedReplyID = nil
             translating = false
         }
         .alert("Mural", isPresented: Binding(get: { tutor.error != nil }, set: { if !$0 { tutor.error = nil } })) {
@@ -267,7 +318,8 @@ private struct AppleOnlyRoot: View {
                     if let last = tutor.lines.last { withAnimation { proxy.scrollTo(last.id, anchor: .bottom) } }
                 }
             }
-            if !spanishTranslation.isEmpty {
+            if !spanishTranslation.isEmpty,
+               translatedReplyID == tutor.lines.last(where: { $0.role == "Mural" })?.id {
                 Text(spanishTranslation).font(.subheadline).foregroundStyle(.secondary).padding(.horizontal, 22)
             }
             HStack {
@@ -306,9 +358,19 @@ private struct AppleOnlyRoot: View {
     private var themes: some View {
         NavigationStack {
             List {
-                Section("Conversation starters") {
-                    ForEach(["Tell me about your day.", "Let's practice ordering food.", "Help me with an English job interview.", "Let's practice asking for directions."], id: \.self) { prompt in
-                        Button(prompt) { selection = 0; tutor.sendTyped(prompt) }
+                Section("Original Mural themes · \(store.language.name)") {
+                    ForEach(store.language.themes) { theme in
+                        Button {
+                            selection = 0
+                            tutor.sendTyped("Let's practise the theme: \(theme.title). \(theme.subtitle). Ask me a simple question in English.")
+                        } label: {
+                            Label {
+                                VStack(alignment: .leading) {
+                                    Text(theme.title).font(.headline)
+                                    Text(theme.subtitle).font(.caption).foregroundStyle(.secondary)
+                                }
+                            } icon: { Image(systemName: theme.symbol) }
+                        }
                     }
                 }
             }.navigationTitle("Themes")
@@ -318,6 +380,21 @@ private struct AppleOnlyRoot: View {
     private var words: some View {
         NavigationStack {
             List {
+                Section("Original Mural vocabulary") {
+                    if store.learner.words.isEmpty {
+                        Text("No evaluated vocabulary yet. Your previous word records are preserved.")
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(store.learner.words) { word in
+                        Button { tutor.speak(word.lemma) } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(word.lemma).font(.headline)
+                                Text(word.meaning).font(.subheadline).foregroundStyle(.secondary)
+                                Text(word.label).font(.caption)
+                            }
+                        }
+                    }
+                }
                 Section("Your practice history") {
                     ForEach(tutor.lines.filter { $0.role == "Mural" }) { line in
                         Button {
@@ -350,7 +427,7 @@ private struct AppleOnlyRoot: View {
                 }
                 Section("Your data") {
                     Button("Clear this version's conversations", role: .destructive) { tutor.reset() }
-                    Text("The learning database from earlier versions is not deleted or overwritten.")
+                    Text("New conversations also save to Mural's original learning database. Existing learning records are preserved. Clear only this Apple conversation display; earlier sessions remain saved.")
                 }
             }
             .navigationTitle("Settings")
