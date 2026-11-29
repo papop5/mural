@@ -1,5 +1,6 @@
 import SwiftUI
 import FoundationModels
+import Translation
 import Speech
 import AVFoundation
 import Observation
@@ -192,6 +193,9 @@ private struct AppleOnlyRoot: View {
     @State private var selection = 0
     @State private var typed = ""
     @State private var showSettings = false
+    @State private var translationConfiguration: TranslationSession.Configuration?
+    @State private var spanishTranslation = ""
+    @State private var translating = false
     private let orange = Color(red: 0.93, green: 0.37, blue: 0.18)
 
     var body: some View {
@@ -202,6 +206,16 @@ private struct AppleOnlyRoot: View {
         }
         .tint(orange)
         .sheet(isPresented: $showSettings) { settings }
+        .translationTask(translationConfiguration) { session in
+            guard let last = tutor.lines.last(where: { $0.role == "Mural" }) else { return }
+            do {
+                let response = try await session.translate(last.text)
+                spanishTranslation = response.targetText
+            } catch {
+                tutor.error = "Apple Translation is unavailable: \(error.localizedDescription)"
+            }
+            translating = false
+        }
         .alert("Mural", isPresented: Binding(get: { tutor.error != nil }, set: { if !$0 { tutor.error = nil } })) {
             Button("OK") { tutor.error = nil }
         } message: { Text(tutor.error ?? "") }
@@ -251,6 +265,9 @@ private struct AppleOnlyRoot: View {
                     if let last = tutor.lines.last { withAnimation { proxy.scrollTo(last.id, anchor: .bottom) } }
                 }
             }
+            if !spanishTranslation.isEmpty {
+                Text(spanishTranslation).font(.subheadline).foregroundStyle(.secondary).padding(.horizontal, 22)
+            }
             HStack {
                 TextField("Type in English or Spanish", text: $typed)
                     .textFieldStyle(.roundedBorder)
@@ -271,7 +288,15 @@ private struct AppleOnlyRoot: View {
                 if tutor.isSpeaking {
                     Button("Stop voice") { tutor.stopSpeaking() }
                 }
-            }.padding(.bottom, 18)
+            }.padding(.bottom, 4)
+            Button("Translate last reply to Spanish") {
+                spanishTranslation = ""
+                translating = true
+                if translationConfiguration == nil {
+                    translationConfiguration = TranslationSession.Configuration(source: Locale.Language(identifier: "en"), target: Locale.Language(identifier: "es"))
+                } else { translationConfiguration?.invalidate() }
+            }.disabled(tutor.lines.last(where: { $0.role == "Mural" }) == nil || translating)
+                .font(.footnote).padding(.bottom, 12)
         }
         .background(Color(red: 0.98, green: 0.97, blue: 0.94))
     }
