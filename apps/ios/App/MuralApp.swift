@@ -169,10 +169,65 @@ private struct AppleLine: Codable, Identifiable {
             isThinking = false
             status = "Speaking"
             speak(answer)
+            Task { await assessLastUserTurn() }
         } catch {
             isThinking = false
             status = "Ready to practice"
             self.error = "Apple Intelligence could not respond: \(error.localizedDescription)"
+        }
+    }
+
+    // Local educational evidence. Only quote actual spoken/typed words; never invent independent mastery.
+    private func assessLastUserTurn() async {
+        guard let record = currentRecord,
+              let passage = record.passages.last(where: { $0.speaker == .user }) else { return }
+        let targetID = passage.id
+        let learnerText = passage.text
+        guard !learnerText.isEmpty, learnerText.count <= 600 else { return }
+        do {
+            let evaluator = LanguageModelSession(instructions: """
+                You evaluate a brief learner response for an English tutor. Return ONE compact JSON object only,
+                no markdown, using keys outcome, level, goal, capability, and words.
+                outcome is success, partial, breakdown, or uncertain. level is integer 0 through 5.
+                goal is an achievable short English learning goal. capability is a short demonstrated skill.
+                words is an array of at most 3 objects with form and meaning.
+                Each form MUST be a verbatim word or short phrase within the learner's exact response.
+                meaning is its concise Spanish meaning. Never claim the learner mastered a word.
+                If there is insufficient evidence, use uncertain and an empty words array.
+                """)
+            let result = try await evaluator.respond(to: "Learner's exact response: " + learnerText)
+            let raw = result.content.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let data = raw.data(using: .utf8),
+                  let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let outcomeString = root["outcome"] as? String,
+                  let outcome = Outcome(rawValue: outcomeString),
+                  let level = root["level"] as? Int, (0...5).contains(level) else { return }
+            let goal = root["goal"] as? String ?? ""
+            let capability = root["capability"] as? String ?? ""
+            let proposed = (root["words"] as? [[String: Any]] ?? []).prefix(3)
+            let words: [WordProposal] = proposed.compactMap { word in
+                guard let form = word["form"] as? String,
+                      let meaning = word["meaning"] as? String,
+                      !form.isEmpty, !meaning.isEmpty,
+                      learnerText.localizedCaseInsensitiveContains(form) else { return nil }
+                return WordProposal(lemma: form.lowercased(), meaning: meaning, form: form,
+                    kind: .assisted, confidence: 0.85,
+                    sourceIDs: passage.fragments.map(\.id), quote: form, language: record.languageID)
+            }
+            guard var latest = currentRecord,
+                  latest.id == record.id,
+                  let matchingPassage = latest.passages.first(where: { $0.id == targetID }),
+                  matchingPassage.revisionKey == passage.revisionKey,
+                  !latest.assessments.contains(where: { $0.passageID == targetID }) else { return }
+            let proposal = Assessment(passageID: targetID, revisionKey: passage.revisionKey,
+                outcome: outcome, suggestedLevel: level, nextGoal: goal, capability: capability,
+                words: words, context: "apple-on-device")
+            guard let validated = LearningEngine.validate(proposal, session: latest) else { return }
+            latest.assessments.append(validated)
+            currentRecord = latest
+            store.save(latest)
+        } catch {
+            // A local model may decline structured evaluation. Keep the conversation usable.
         }
     }
 
