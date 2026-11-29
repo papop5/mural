@@ -28,6 +28,16 @@ import MuralCore
     }
 }
 
+private final class AppleSpeechObserver: NSObject, AVSpeechSynthesizerDelegate {
+    var onFinish: (@MainActor () -> Void)?
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        Task { @MainActor in self.onFinish?() }
+    }
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        Task { @MainActor in self.onFinish?() }
+    }
+}
+
 private struct AppleLine: Codable, Identifiable {
     var id: UUID = UUID()
     var role: String
@@ -45,6 +55,7 @@ private struct AppleLine: Codable, Identifiable {
     var speechLanguage = "en-US"
     private let engine = AVAudioEngine()
     private let speaker = AVSpeechSynthesizer()
+    private let speechObserver = AppleSpeechObserver()
     private var speechRequest: SFSpeechAudioBufferRecognitionRequest?
     private var speechTask: SFSpeechRecognitionTask?
     private var modelTask: Task<Void, Never>?
@@ -55,6 +66,11 @@ private struct AppleLine: Codable, Identifiable {
 
     init(store: LearningStore) {
         self.store = store
+        speaker.delegate = speechObserver
+        speechObserver.onFinish = { [weak self] in
+            self?.isSpeaking = false
+            self?.status = "Ready to practice"
+        }
         if let stored = UserDefaults.standard.data(forKey: storageKey),
            let decoded = try? JSONDecoder().decode([AppleLine].self, from: stored) {
             lines = decoded
@@ -347,8 +363,8 @@ private struct AppleOnlyRoot: View {
         VStack(spacing: 14) {
             header
             Spacer(minLength: 6)
-            Image(systemName: "waveform.circle.fill")
-                .font(.system(size: 82)).foregroundStyle(orange)
+            MuralOrb(active: tutor.isListening || tutor.isSpeaking)
+                .frame(width: 160, height: 160)
                 .accessibilityHidden(true)
             Text(tutor.status).font(.subheadline).foregroundStyle(.secondary)
             ScrollViewReader { proxy in
@@ -435,6 +451,11 @@ private struct AppleOnlyRoot: View {
     private var words: some View {
         NavigationStack {
             List {
+                Section("Learning progress") {
+                    LabeledContent("Level", value: store.learner.levelLabel)
+                    LabeledContent("Reviewed responses", value: String(store.learner.observationCount))
+                    Text(store.learner.nextGoal).font(.footnote).foregroundStyle(.secondary)
+                }
                 Section("Original Mural vocabulary") {
                     if store.learner.words.isEmpty {
                         Text("No evaluated vocabulary yet. Your previous word records are preserved.")
