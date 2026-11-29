@@ -558,7 +558,7 @@ enum GeminiPersonalKeyStore {
 
 @MainActor enum GeminiPersonalAPI {
     static let textModel = "gemini-2.5-flash-lite"
-    static let liveModel = "gemini-3.8-live"
+    static let liveModel = "gemini-3.1-flash-live-preview"
     static func generate(body: [String: Any]) async throws -> [String: Any] {
         guard let key = GeminiPersonalKeyStore.read() else { throw GeminiPersonalKeyStore.KeyError.missing }
         let instructions = body["instructions"] as? String ?? ""
